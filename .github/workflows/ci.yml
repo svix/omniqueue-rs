@@ -96,3 +96,9 @@ jobs:
         with:
           # the check that we're not committing to main obviously is only useful locally
           extra-args: "--all-files --skip no-commit-to-branch"
+      - name: Verify the workflow lockfile
+        uses: j178/prek-action@v3.1.2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          extra-args: "--hook-stage manual gh-actions-lock-verify --all-files"
