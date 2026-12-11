@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use futures_util::{FutureExt, StreamExt};
-use lapin::types::AMQPValue;
+use lapin::{options::ConfirmSelectOptions, types::AMQPValue, Confirmation};
 pub use lapin::{
     options::{
         BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions,
@@ -108,6 +108,12 @@ async fn consumer(conn: &Connection, cfg: RabbitMqConfig) -> Result<RabbitMqCons
 
 async fn producer(conn: &Connection, cfg: RabbitMqConfig) -> Result<RabbitMqProducer> {
     let channel_tx = conn.create_channel().await.map_err(QueueError::generic)?;
+    // Without this, `basic_publish` resolves to `Confirmation::NotRequested`
+    // as soon as the frame is written and never waits for the broker.
+    channel_tx
+        .confirm_select(ConfirmSelectOptions::default())
+        .await
+        .map_err(QueueError::generic)?;
     Ok(RabbitMqProducer {
         channel: channel_tx,
         exchange: cfg.publish_exchange.clone(),
@@ -143,7 +149,8 @@ impl RabbitMqProducer {
             properties = properties.with_headers(headers);
         }
 
-        self.channel
+        let confirm = self
+            .channel
             .basic_publish(
                 self.exchange.as_str().into(),
                 self.routing_key.as_str().into(),
@@ -154,7 +161,22 @@ impl RabbitMqProducer {
             .await
             .map_err(QueueError::generic)?;
 
-        Ok(())
+        // `basic_publish` only waits until the frame is written. The returned
+        // future is the broker's ack or nack.
+        match confirm.await.map_err(QueueError::generic)? {
+            Confirmation::Ack(None) => Ok(()),
+            // Mandatory (or immediate) publishes that the broker cannot route
+            // come back as a basic.return attached to the confirm.
+            Confirmation::Ack(Some(_)) => Err(QueueError::Generic(
+                "RabbitMQ returned the published message as unroutable".into(),
+            )),
+            Confirmation::Nack(_) => Err(QueueError::Generic(
+                "RabbitMQ nacked the published message".into(),
+            )),
+            Confirmation::NotRequested => Err(QueueError::Generic(
+                "RabbitMQ publisher confirm was not requested".into(),
+            )),
+        }
     }
 
     #[tracing::instrument(

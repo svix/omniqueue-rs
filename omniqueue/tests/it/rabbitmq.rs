@@ -402,6 +402,74 @@ async fn test_prefetch_count_limits_unacked() {
     d2.ack().await.unwrap();
 }
 
+/// A mandatory publish the broker cannot route must not report success.
+///
+/// `send_raw` used to return `Ok` as soon as the publish frame was written,
+/// before RabbitMQ confirmed it. The broker returns an unroutable mandatory
+/// message, and that has to surface as an error.
+#[tokio::test(flavor = "current_thread")]
+async fn test_send_errors_when_mandatory_unroutable() {
+    let options = ConnectionProperties::default().with_connection_name(
+        std::iter::repeat_with(fastrand::alphanumeric)
+            .take(8)
+            .collect::<String>()
+            .into(),
+    );
+    let connection = Connection::connect_with_runtime(
+        MQ_URI,
+        options.clone(),
+        async_rs::Runtime::tokio_current(),
+    )
+    .await
+    .unwrap();
+    let channel = connection.create_channel().await.unwrap();
+
+    let exchange_name: String = std::iter::repeat_with(fastrand::alphanumeric)
+        .take(8)
+        .collect();
+    channel
+        .exchange_declare(
+            exchange_name.as_str().into(),
+            ExchangeKind::Direct,
+            ExchangeDeclareOptions {
+                auto_delete: true,
+                ..Default::default()
+            },
+            FieldTable::default(),
+        )
+        .await
+        .unwrap();
+
+    let producer = RabbitMqBackend::builder(RabbitMqConfig {
+        uri: MQ_URI.to_owned(),
+        connection_properties: options,
+        publish_exchange: exchange_name,
+        publish_routing_key: "missing".to_owned(),
+        publish_options: BasicPublishOptions {
+            mandatory: true,
+            immediate: false,
+        },
+        publish_properties: BasicProperties::default(),
+        consume_queue: "unused".to_owned(),
+        consumer_tag: "test".to_owned(),
+        consume_options: BasicConsumeOptions::default(),
+        consume_arguments: FieldTable::default(),
+        consume_prefetch_count: None,
+        requeue_on_nack: false,
+    })
+    .build_producer()
+    .await
+    .unwrap();
+
+    let res = tokio::time::timeout(Duration::from_secs(10), producer.send_raw(b"unroutable"))
+        .await
+        .expect("timed out waiting for the publish to finish");
+    assert!(
+        res.is_err(),
+        "mandatory publish to a route the broker cannot deliver returned {res:?}"
+    );
+}
+
 /// RabbitMQ does not support redriving a dead-letter queue.
 #[tokio::test]
 async fn test_redrive_dlq_unsupported() {

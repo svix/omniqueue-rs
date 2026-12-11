@@ -19,6 +19,11 @@
 - Enable TCP keepalive on Redis connections by default, so a consumer blocked on a half-open
   connection gets an error instead of waiting forever
 
+## Bug fixes
+
+- RabbitMQ producers wait for a publisher confirm before `send` returns, and surface a broker
+  nack or an unroutable mandatory message as an error
+
 # 0.3.0
 
 ## Breaking changes
